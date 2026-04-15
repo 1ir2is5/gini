@@ -1,0 +1,1151 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>우리 반과 함께 자라는 지니 - 지도학습 프로젝트</title>
+  <script crossorigin src="https://unpkg.com/react@18/umd/react.development.js"></script>
+  <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.development.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Jua&display=swap" rel="stylesheet">
+  <style>
+    body {
+      font-family: 'Jua', sans-serif;
+      background: linear-gradient(180deg, #f0f7ff 0%, #fffdf7 100%);
+      color: #1e3a8a;
+    }
+    .card {
+      background: white;
+      border-radius: 2rem;
+      padding: 2rem;
+      border: 4px solid #dbeafe;
+      box-shadow: 0 12px 20px -8px rgba(0, 0, 0, 0.12);
+    }
+    .btn {
+      padding: 0.8rem 1.2rem;
+      border-radius: 1.2rem;
+      transition: all 0.2s;
+      border-bottom: 4px solid rgba(0,0,0,0.15);
+      cursor: pointer;
+    }
+    .btn:active { transform: translateY(2px); border-bottom: 0; }
+    .btn-blue { background-color: #3b82f6; color: white; }
+    .btn-green { background-color: #10b981; color: white; }
+    .btn-amber { background-color: #f59e0b; color: white; }
+    .btn-red { background-color: #ef4444; color: white; }
+    .badge {
+      display: inline-flex;
+      align-items: center;
+      gap: 0.35rem;
+      padding: 0.35rem 0.8rem;
+      border-radius: 999px;
+      font-size: 0.95rem;
+    }
+    .tree-line { width: 2px; background: #bfdbfe; margin: 0 auto; transition: height 0.5s; }
+    .node { border: 3px solid #60a5fa; border-radius: 1rem; padding: 0.5rem 1rem; background: white; display: inline-block; }
+    .leaf { border: 3px solid #34d399; background: #ecfdf5; }
+    .scroll-x { overflow-x: auto; }
+    table.data-table {
+      min-width: 800px;
+      border-collapse: separate;
+      border-spacing: 0;
+      width: 100%;
+    }
+    .data-table th, .data-table td {
+      border-right: 1px solid #e2e8f0;
+      border-bottom: 1px solid #e2e8f0;
+      padding: 10px;
+      text-align: center;
+      background: white;
+    }
+    .data-table th:first-child, .data-table td:first-child { border-left: 1px solid #e2e8f0; }
+    .data-table tr:first-child th { border-top: 1px solid #e2e8f0; }
+    .bar-wrap {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      margin: 10px 0;
+    }
+    .bar {
+      height: 22px;
+      border-radius: 999px;
+      min-width: 2px;
+    }
+    .word-cloud span {
+      display: inline-block;
+      margin: 6px 8px;
+      line-height: 1.2;
+    }
+  </style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useEffect, useMemo } = React;
+
+const STORAGE_KEYS = {
+  students: 'class_students_v4',
+  questions: 'class_questions_v4',
+  log: 'class_log_v4'
+};
+
+function uid(prefix='id') {
+  return prefix + '_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 7);
+}
+
+function readStorage(key, fallback) {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw);
+    return parsed ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function isQuestionObject(question) {
+  return !!question && typeof question === 'object' && typeof question.id === 'string';
+}
+
+function sanitizeQuestions(input) {
+  if (!Array.isArray(input)) return [];
+  return input
+    .filter(isQuestionObject)
+    .map((q) => ({
+      id: q.id,
+      text: typeof q.text === 'string' && q.text.trim() ? q.text : '이름이 없는 질문',
+      why: typeof q.why === 'string' ? q.why : '',
+      dataType: q.dataType === 'numeric' ? 'numeric' : 'categorical',
+      answerFormat: typeof q.answerFormat === 'string' ? q.answerFormat : 'binary',
+      wordSource: !!q.wordSource,
+      power: Number.isFinite(q.power) ? q.power : 0
+    }));
+}
+
+function sanitizeStudents(input, questions) {
+  if (!Array.isArray(input)) return [];
+  return input
+    .filter((s) => s && typeof s === 'object' && typeof s.id === 'string')
+    .map((s) => ({
+      id: s.id,
+      name: typeof s.name === 'string' && s.name.trim() ? s.name : '이름 없음',
+      features: normalizeStudentFeatures({ features: s.features || {} }, questions)
+    }));
+}
+
+function sanitizeLogs(input) {
+  if (!Array.isArray(input)) return [];
+  return input.filter((x) => x && typeof x === 'object');
+}
+
+function labelValue(v) {
+  if (v === 'yes') return '응';
+  if (v === 'no') return '아니';
+  if (v === 'unknown') return '모름';
+  if (v === 'polluted') return '오염';
+  return v || '-';
+}
+
+function isNumericType(type) {
+  return type === 'numeric';
+}
+
+function safeNumber(value) {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+function normalizeStudentFeatures(student, questions) {
+  const next = { ...(student?.features || {}) };
+  (questions || []).forEach(q => {
+    if (!isQuestionObject(q)) return;
+    if (next[q.id] === undefined) next[q.id] = isNumericType(q.dataType) ? '' : 'unknown';
+  });
+  return next;
+}
+
+function getQuestionStats(candidates, question) {
+  if (!isQuestionObject(question)) {
+    return { yes: 0, no: 0, unknown: 0, polluted: 0, numeric: false, count: 0, missing: 0, min: 0, max: 0, avg: 0, median: 0 };
+  }
+  const safeCandidates = Array.isArray(candidates) ? candidates : [];
+  if (isNumericType(question.dataType)) {
+    const nums = safeCandidates
+      .map(s => safeNumber(s?.features?.[question.id]))
+      .filter(v => v !== null);
+    const missing = safeCandidates.length - nums.length;
+    if (!nums.length) return { numeric: true, count: 0, missing, min: 0, max: 0, avg: 0, median: 0 };
+    const sorted = [...nums].sort((a,b)=>a-b);
+    const mid = Math.floor(sorted.length / 2);
+    const median = sorted.length % 2 ? sorted[mid] : (sorted[mid-1] + sorted[mid]) / 2;
+    return {
+      numeric: true,
+      count: nums.length,
+      missing,
+      min: Math.min(...nums),
+      max: Math.max(...nums),
+      avg: nums.reduce((a,b)=>a+b,0) / nums.length,
+      median
+    };
+  }
+  const counts = { yes: 0, no: 0, unknown: 0, polluted: 0 };
+  safeCandidates.forEach(s => {
+    const v = s?.features?.[question.id] || 'unknown';
+    counts[v] = (counts[v] || 0) + 1;
+  });
+  return counts;
+}
+
+function scoreQuestion(candidates, question) {
+  if (!isQuestionObject(question)) return { score: -Infinity, reason: '질문 정보 없음', stats: getQuestionStats([], null) };
+  const stats = getQuestionStats(candidates, question);
+  if (isNumericType(question.dataType)) {
+    const nums = (Array.isArray(candidates) ? candidates : []).map(s => safeNumber(s?.features?.[question.id])).filter(v => v !== null);
+    if (nums.length < 2) return { score: -999, reason: '숫자 데이터 부족', stats };
+    const min = Math.min(...nums);
+    const max = Math.max(...nums);
+    const spread = max - min;
+    const completeness = nums.length / Math.max(1, candidates.length);
+    const score = spread * 0.3 + completeness * 10;
+    return { score, reason: '숫자 범위와 결측치 비율을 고려', stats };
+  }
+  const usableYes = stats.yes + Math.floor(stats.polluted / 2);
+  const usableNo = stats.no + Math.ceil(stats.polluted / 2);
+  const diff = Math.abs(usableYes - usableNo);
+  const known = stats.yes + stats.no;
+  const completeness = known / Math.max(1, candidates.length);
+  const pollutionPenalty = stats.polluted * 0.8;
+  const score = completeness * 10 - diff - pollutionPenalty;
+  return { score, reason: '후보를 균형 있게 나누고 결측과 오염이 적음', stats };
+}
+
+function getBestQuestion(candidates, questions, askedIds) {
+  let best = null;
+  let bestScore = -Infinity;
+  (questions || []).filter(q => isQuestionObject(q) && !(askedIds || []).includes(q.id)).forEach(q => {
+    const result = scoreQuestion(candidates, q);
+    if (result.score > bestScore) {
+      bestScore = result.score;
+      best = { ...q, ...result };
+    }
+  });
+  return best;
+}
+
+function matchesAnswer(value, question, answer) {
+  if (!isQuestionObject(question)) return true;
+  if (isNumericType(question.dataType)) {
+    const n = safeNumber(value);
+    if (n === null) return true;
+    const threshold = answer?.threshold ?? 0;
+    return answer?.direction === 'up' ? n >= threshold : n < threshold;
+  }
+  if (value === 'polluted') return Math.random() > 0.5;
+  if (value === 'unknown' || value === undefined || value === '') return true;
+  return answer === 'yes' ? value === 'yes' : value === 'no';
+}
+
+function getNumericThreshold(candidates, question) {
+  if (!isQuestionObject(question)) return 0;
+  const nums = (Array.isArray(candidates) ? candidates : []).map(s => safeNumber(s?.features?.[question.id])).filter(v => v !== null).sort((a,b)=>a-b);
+  if (!nums.length) return 0;
+  const mid = Math.floor(nums.length / 2);
+  return nums.length % 2 ? nums[mid] : (nums[mid-1] + nums[mid]) / 2;
+}
+
+function App() {
+  const [role, setRole] = useState('student');
+  const [tab, setTab] = useState('intro');
+  const [questions, setQuestions] = useState(() => sanitizeQuestions(readStorage(STORAGE_KEYS.questions, [])));
+  const [students, setStudents] = useState(() => sanitizeStudents(readStorage(STORAGE_KEYS.students, []), sanitizeQuestions(readStorage(STORAGE_KEYS.questions, []))));
+  const [gameLog, setGameLog] = useState(() => sanitizeLogs(readStorage(STORAGE_KEYS.log, [])));
+
+  useEffect(() => {
+    localStorage.setItem(STORAGE_KEYS.questions, JSON.stringify(questions));
+    localStorage.setItem(STORAGE_KEYS.students, JSON.stringify(students));
+    localStorage.setItem(STORAGE_KEYS.log, JSON.stringify(gameLog));
+  }, [students, questions, gameLog]);
+
+  const totalGames = gameLog.length;
+  const correctGames = gameLog.filter(g => g.result === 'success').length;
+  const accuracy = totalGames ? ((correctGames / totalGames) * 100).toFixed(1) : '0.0';
+  const pollutedCount = students.reduce((sum, s) => sum + Object.values(s.features || {}).filter(v => v === 'polluted').length, 0);
+
+  const growthMessage = (() => {
+    if (students.length === 0 || questions.length === 0) return '아직 지니가 배울 정보가 거의 없어요. 질문과 데이터를 먼저 모아 주세요.';
+    if (Number(accuracy) < 30) return '학기 초처럼 아직 서로에 대한 정보가 적어서 지니가 잘 맞히기 어려워요.';
+    if (Number(accuracy) < 70) return '데이터가 조금씩 쌓이면서 지니가 더 잘 구별하고 있어요.';
+    return '좋은 질문과 더 나은 데이터 덕분에 지니의 정확도가 많이 높아졌어요!';
+  })();
+
+  const addQuestion = (payload) => {
+    const text = typeof payload?.text === 'string' ? payload.text.trim() : '';
+    if (!text) return alert('질문을 입력해 주세요.');
+    const newQ = {
+      id: uid('q'),
+      text,
+      why: typeof payload?.why === 'string' ? payload.why : '',
+      dataType: payload?.dataType === 'numeric' ? 'numeric' : 'categorical',
+      answerFormat: typeof payload?.answerFormat === 'string' ? payload.answerFormat : 'binary',
+      wordSource: !!payload?.wordSource,
+      power: 0
+    };
+    const nextQuestions = sanitizeQuestions([...questions, newQ]);
+    setQuestions(nextQuestions);
+    setStudents(prev => sanitizeStudents(prev.map(s => ({ ...s, features: { ...normalizeStudentFeatures(s, nextQuestions), [newQ.id]: isNumericType(newQ.dataType) ? '' : 'unknown' } })), nextQuestions));
+    alert('새 질문이 등록되었습니다. 이제 데이터를 수집해 주세요.');
+  };
+
+  const updateStudentData = (studentId, qId, value) => {
+    setStudents(prev => sanitizeStudents(prev.map(s => {
+      if (s.id !== studentId) return s;
+      return { ...s, features: { ...normalizeStudentFeatures(s, questions), [qId]: value } };
+    }), questions));
+  };
+
+  const updateCellData = (studentId, qId, value) => updateStudentData(studentId, qId, value);
+
+  const cleanPollutedData = () => {
+    if (!students.some(s => Object.values(s.features || {}).includes('polluted'))) return alert('오염 데이터가 없습니다.');
+    if (!confirm('오염 데이터를 모름 또는 빈칸으로 바꿀까요?')) return;
+    setStudents(prev => sanitizeStudents(prev.map(s => {
+      const next = { ...(s.features || {}) };
+      questions.forEach(q => {
+        if (!isQuestionObject(q)) return;
+        if (next[q.id] === 'polluted') next[q.id] = isNumericType(q.dataType) ? '' : 'unknown';
+      });
+      return { ...s, features: next };
+    }), questions));
+    alert('오염 데이터를 정리했습니다. 정확도 변화를 다시 확인해 보세요.');
+  };
+
+  return (
+    <div className="min-h-screen pb-10">
+      <header className="bg-blue-600 text-white p-6 shadow-lg mb-8">
+        <div className="max-w-7xl mx-auto flex justify-between items-center gap-4 flex-wrap">
+          <div>
+            <h1 className="text-3xl flex items-center gap-3">
+              <span>🧞‍♂️</span>
+              <span>우리 반과 함께 자라는 지니 - 지도학습 프로젝트</span>
+            </h1>
+            
+          </div>
+          <button onClick={() => setRole(role === 'student' ? 'teacher' : 'student')} className="bg-white text-blue-600 px-4 py-2 rounded-full text-sm">
+            {role === 'student' ? '👨‍🏫 선생님 모드로' : '🧒 학생 모드로'}
+          </button>
+        </div>
+      </header>
+
+      <main className="max-w-7xl mx-auto px-4 space-y-6">
+        <section className="grid md:grid-cols-4 gap-4">
+          <MetricCard color="blue" label="등록 인물" value={students.length} sub="현재 학습 대상" />
+          <MetricCard color="amber" label="질문 수" value={questions.length} sub="지니가 배운 질문" />
+          <MetricCard color="green" label="정확도" value={accuracy + '%'} sub="맞힌 비율" />
+          <MetricCard color="red" label="오염 데이터" value={pollutedCount} sub="정제가 필요한 정보" />
+        </section>
+
+        <section className="card bg-gradient-to-r from-blue-50 to-yellow-50 border-yellow-100">
+          <h2 className="text-2xl mb-2">🌱 지니의 성장 이야기</h2>
+          <p className="text-xl text-slate-700">{growthMessage}</p>
+          <p className="text-lg text-slate-600 mt-3"></p>
+          <div className="mt-4 flex flex-wrap gap-2">
+            <span className="badge bg-blue-100 text-blue-700">🤖 AI 큰 개념</span>
+            <span className="badge bg-green-100 text-green-700">📚 기계학습·지도학습</span>
+            <span className="badge bg-amber-100 text-amber-700">📊 데이터 수집·시각화</span>
+            <span className="badge bg-purple-100 text-purple-700">🌳 의사결정트리</span>
+            <span className="badge bg-red-100 text-red-700">🧹 데이터 정제</span>
+            <span className="badge bg-slate-100 text-slate-700">🛡 디지털 윤리</span>
+          </div>
+        </section>
+
+        <div className="flex gap-2 mb-2 flex-wrap">
+          <TabButton active={tab==='intro'} onClick={()=>setTab('intro')}>🚀 AI와 기계학습</TabButton>
+          <TabButton active={tab==='play'} onClick={()=>setTab('play')}>🎮 게임하기</TabButton>
+          <TabButton active={tab==='research'} onClick={()=>setTab('research')}>🧪 특징·질문 설계</TabButton>
+          <TabButton active={tab==='types'} onClick={()=>setTab('types')}>🧩 데이터 종류</TabButton>
+          <TabButton active={tab==='collect'} onClick={()=>setTab('collect')}>📝 지도학습 데이터 입력</TabButton>
+          <TabButton active={tab==='visual'} onClick={()=>setTab('visual')}>📈 시각화</TabButton>
+          <TabButton active={tab==='tree'} onClick={()=>setTab('tree')}>🌳 질문 선택 알고리즘</TabButton>
+          <TabButton active={tab==='clean'} onClick={()=>setTab('clean')}>🧹 정제·윤리</TabButton>
+          <TabButton active={tab==='compare'} onClick={()=>setTab('compare')}>🧠 AI 이해</TabButton>
+          <TabButton active={tab==='future'} onClick={()=>setTab('future')}>✨ 딥러닝으로 확장</TabButton>
+          <TabButton active={tab==='worksheet'} onClick={()=>setTab('worksheet')}>📄 활동 안내</TabButton>
+        </div>
+
+        <div className="card">
+          {tab === 'intro' && <IntroScreen />}
+          {tab === 'play' && <PlayScreen students={students} questions={questions} setGameLog={setGameLog} />}
+          {tab === 'research' && <ResearchScreen addQuestion={addQuestion} questions={questions} students={students} />}
+          {tab === 'types' && <DataTypesScreen questions={questions} />}
+          {tab === 'collect' && <CollectionScreen students={students} questions={questions} updateCellData={updateCellData} />}
+          {tab === 'visual' && <VisualizeScreen students={students} questions={questions} />}
+          {tab === 'tree' && <TreeScreen students={students} questions={questions} />}
+          {tab === 'clean' && <CleaningScreen students={students} questions={questions} cleanPollutedData={cleanPollutedData} />}
+          {tab === 'compare' && <CompareScreen />}
+          {tab === 'future' && <FutureScreen />}
+          {tab === 'worksheet' && <WorksheetScreen />}
+        </div>
+
+        {role === 'teacher' && (
+          <TeacherTools
+            setStudents={setStudents}
+            questions={questions}
+            setQuestions={setQuestions}
+            setGameLog={setGameLog}
+          />
+        )}
+      </main>
+    </div>
+  );
+}
+
+function MetricCard({ color, label, value, sub }) {
+  const colors = {
+    blue: ['border-blue-100', 'text-blue-400'],
+    amber: ['border-amber-100', 'text-amber-500'],
+    green: ['border-green-100', 'text-green-500'],
+    red: ['border-red-100', 'text-red-500']
+  };
+  const [border, text] = colors[color] || colors.blue;
+  return (
+    <div className={`bg-white rounded-3xl p-5 border-4 ${border} shadow-sm`}>
+      <div className={`${text} text-sm`}>{label}</div>
+      <div className="text-4xl mt-1">{value}</div>
+      <div className="text-gray-500">{sub}</div>
+    </div>
+  );
+}
+
+function TabButton({ active, onClick, children }) {
+  return <button onClick={onClick} className={`btn ${active ? 'btn-blue' : 'bg-white'}`}>{children}</button>;
+}
+
+function IntroScreen() {
+  const steps = [
+    ['1', '인공지능이란 무엇인가', 'AI는 사람처럼 판단하고 문제를 해결하려는 큰 개념의 기술임을 이해합니다.'],
+    ['2', '기계학습과 지도학습', '기계학습은 데이터로 배우는 방법이고, 그중 지도학습은 정답이 포함된 데이터를 통해 배우는 방법임을 체험합니다.'],
+    ['3', '데이터 종류 구분하기', '수치형 데이터와 범주형 데이터를 구별합니다.'],
+    ['4', '데이터 수집하기', '우리 반 친구들에 대한 정보를 표로 정리합니다.'],
+    ['5', '데이터 시각화하기', '그래프와 워드클라우드로 정보를 한눈에 봅니다.'],
+    ['6', '좋은 질문 만들기', '후보를 잘 나눌 수 있는 질문을 찾습니다.'],
+    ['7', '의사결정트리 그리기', '질문을 따라가며 답을 찾는 구조를 이해합니다.'],
+    ['8', '정제와 윤리 생각하기', '오염된 데이터와 가짜 정보의 문제를 살펴봅니다.'],
+    ['9', '더 발전한 AI 생각하기', '딥러닝처럼 더 복잡한 방식이 왜 필요한지 생각합니다.']
+  ];
+  return (
+    <div className="space-y-6">
+      <h2 className="text-3xl">🚀 우리 반과 함께 자라는 지니</h2>
+      <p className="text-xl text-slate-700">지니와 함께 친구들을 알아가며 점점 더 정확해지는 과정을 체험해 보세요.</p>
+    </div>
+  );
+}
+
+function PlayScreen({ students, questions, setGameLog }) {
+  const [game, setGame] = useState(null);
+
+  const startGame = () => {
+    if (students.length === 0) return alert('명단과 데이터를 먼저 준비해 주세요.');
+    if (questions.length === 0) return alert('질문을 먼저 등록해 주세요.');
+    setGame({ candidates: students, asked: [], qCount: 0, stageText: '좋은 질문을 고르며 후보를 줄이는 중이에요.', lastQuestion: null });
+  };
+
+  const answerCategorical = (answer) => {
+    const q = getBestQuestion(game.candidates, questions, game.asked);
+    if (!q) return;
+    const nextCandidates = game.candidates.filter(s => matchesAnswer(s?.features?.[q.id], q, answer));
+    const nextCount = nextCandidates.length;
+    setGame({
+      ...game,
+      candidates: nextCandidates,
+      asked: [...game.asked, q.id],
+      qCount: game.qCount + 1,
+      stageText: nextCount <= 1 ? '정답에 아주 가까워졌어요!' : nextCount <= Math.max(2, students.length / 3) ? '후보가 많이 줄어들었어요.' : '아직 더 많은 정보가 필요해요.',
+      lastQuestion: q
+    });
+  };
+
+  const answerNumeric = (direction) => {
+    const q = getBestQuestion(game.candidates, questions, game.asked);
+    if (!q) return;
+    const threshold = getNumericThreshold(game.candidates, q);
+    const nextCandidates = game.candidates.filter(s => matchesAnswer(s?.features?.[q.id], q, { direction, threshold }));
+    const nextCount = nextCandidates.length;
+    setGame({
+      ...game,
+      candidates: nextCandidates,
+      asked: [...game.asked, q.id],
+      qCount: game.qCount + 1,
+      stageText: nextCount <= 1 ? '숫자 정보를 활용해 정답에 가까워졌어요!' : '숫자 데이터를 기준으로 후보를 나누었어요.',
+      lastQuestion: { ...q, threshold }
+    });
+  };
+
+  const finishGame = (result, guessedName='') => {
+    setGameLog(prev => [...prev, { id: uid('log'), date: new Date().toLocaleString('ko-KR'), result, guessedName, questionCount: game?.qCount || 0 }]);
+    setGame(null);
+  };
+
+  if (!game) {
+    return (
+      <div className="text-center py-10">
+        <div className="text-8xl mb-6">🪔</div>
+        <h2 className="text-3xl mb-4">지니가 친구 한 명을 맞혀 볼게요!</h2>
+        <p className="text-xl text-gray-500 mb-4">질문 하나하나가 후보를 나누는 기준이 됩니다.</p>
+        <p className="text-lg text-blue-700 mb-8">이 활동은 <strong>지도학습으로 모은 데이터</strong>와 <strong>의사결정트리 방식의 질문 선택</strong>이 어떻게 작동하는지 확인하는 단계입니다.</p>
+        <button onClick={startGame} className="btn btn-blue text-2xl">게임 시작!</button>
+      </div>
+    );
+  }
+
+  const currentQ = getBestQuestion(game.candidates, questions, game.asked);
+
+  if (game.candidates.length <= 1 || !currentQ) {
+    const guessed = game.candidates[0] || null;
+    return (
+      <div className="text-center py-10">
+        <div className="text-7xl mb-4">{guessed ? '🎯' : '😵'}</div>
+        <h2 className="text-4xl mb-3">{guessed ? `제 추측은 [${guessed.name}]!` : '아직 정확히 모르겠어요.'}</h2>
+        <p className="text-xl text-gray-500 mb-6">{guessed ? '정말 맞았는지 확인해 주세요.' : '질문이 부족하거나 데이터가 충분하지 않을 수 있어요.'}</p>
+        <div className="flex gap-3 justify-center flex-wrap">
+          {guessed && <button onClick={() => finishGame('success', guessed.name)} className="btn btn-green">맞았어요</button>}
+          <button onClick={() => finishGame('fail', guessed ? guessed.name : '')} className="btn btn-red">틀렸어요 / 모르겠어요</button>
+          <button onClick={() => setGame(null)} className="btn btn-blue">다시 하기</button>
+        </div>
+      </div>
+    );
+  }
+
+  const numericThreshold = isNumericType(currentQ.dataType) ? getNumericThreshold(game.candidates, currentQ) : null;
+
+  return (
+    <div className="text-center py-10 space-y-6">
+      <div className="grid md:grid-cols-3 gap-3 text-left">
+        <InfoBox color="blue" label="현재 질문 수" value={game.qCount + 1} />
+        <InfoBox color="green" label="남은 후보" value={game.candidates.length + '명'} />
+        <InfoBox color="amber" label="질문 점수" value={Number.isFinite(currentQ.score) ? currentQ.score.toFixed(1) : currentQ.score} />
+      </div>
+
+      <div className="bg-blue-50 p-8 rounded-3xl border-4 border-blue-100">
+        <p className="text-blue-400 mb-2">지니의 {game.qCount + 1}번째 질문</p>
+        <h3 className="text-4xl mb-3">"{currentQ.text}"</h3>
+        <p className="text-lg text-slate-600 mb-2">데이터 종류: {isNumericType(currentQ.dataType) ? '수치형 데이터' : '범주형 데이터'}</p>
+        <p className="text-md text-slate-500 mb-8">이유: {currentQ.reason}</p>
+        {!isNumericType(currentQ.dataType) ? (
+          <div className="flex justify-center gap-4 flex-wrap">
+            <button onClick={()=>answerCategorical('yes')} className="btn btn-blue text-3xl px-12">응!</button>
+            <button onClick={()=>answerCategorical('no')} className="btn btn-amber text-3xl px-12">아니!</button>
+          </div>
+        ) : (
+          <div className="space-y-4">
+            <p className="text-xl">기준값: {numericThreshold}</p>
+            <div className="flex justify-center gap-4 flex-wrap">
+              <button onClick={()=>answerNumeric('up')} className="btn btn-blue text-2xl px-8">{numericThreshold} 이상</button>
+              <button onClick={()=>answerNumeric('down')} className="btn btn-amber text-2xl px-8">{numericThreshold} 미만</button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      <div className="bg-slate-50 border-2 border-slate-100 rounded-2xl p-4 text-xl text-slate-700">💡 {game.stageText}</div>
+
+      {game.lastQuestion && (
+        <div className="text-left bg-white border-2 border-purple-100 rounded-2xl p-5">
+          <h4 className="text-2xl text-purple-600 mb-2">방금 질문이 좋은 이유</h4>
+          <p className="text-lg text-slate-700">좋은 질문은 많은 후보를 한 번에 나누고, 모르는 값과 오염 데이터가 적은 질문입니다. 그래서 지니는 아무 질문이나 하지 않고 가장 효과적인 질문을 고릅니다.</p>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function InfoBox({ color, label, value }) {
+  const bg = { blue: 'bg-blue-50 border-blue-100', green: 'bg-green-50 border-green-100', amber: 'bg-amber-50 border-amber-100' }[color] || 'bg-blue-50 border-blue-100';
+  return <div className={`${bg} rounded-2xl p-4 border-2`}><div className="text-sm text-slate-500">{label}</div><div className="text-3xl">{value}</div></div>;
+}
+
+function ResearchScreen({ addQuestion, questions, students }) {
+  const [text, setText] = useState('');
+  const [why, setWhy] = useState('');
+  const [dataType, setDataType] = useState('categorical');
+  const [wordSource, setWordSource] = useState(false);
+
+  return (
+    <div className="space-y-6">
+      <h2 className="text-3xl text-amber-600">🧪 특징·질문 설계</h2>
+      <div className="bg-amber-50 border-2 border-amber-100 rounded-2xl p-5 text-lg text-slate-700 space-y-2">
+        <p>좋은 질문은 친구들을 잘 나눌 수 있는 질문입니다.</p>
+        <p>이 단계는 AI가 사용할 <strong>특징(feature)</strong>을 사람이 직접 설계하는 단계입니다.</p>
+        <p>질문을 만들 때는 이 질문이 <strong>수치형 데이터</strong>를 모으는지, <strong>범주형 데이터</strong>를 모으는지도 함께 생각해 보세요.</p>
+      </div>
+
+      <div className="grid md:grid-cols-2 gap-4">
+        <div>
+          <label className="block text-xl mb-2">새 질문</label>
+          <input value={text} onChange={e=>setText(e.target.value)} className="w-full p-4 border-4 border-amber-100 rounded-2xl text-xl" placeholder="예: 안경을 쓰나요? / 키는 몇 cm인가요?" />
+        </div>
+        <div>
+          <label className="block text-xl mb-2">왜 좋은 질문인가?</label>
+          <input value={why} onChange={e=>setWhy(e.target.value)} className="w-full p-4 border-4 border-amber-100 rounded-2xl text-xl" placeholder="예: 친구들을 많이 나눌 수 있어서" />
+        </div>
+      </div>
+
+      <div className="grid md:grid-cols-3 gap-4">
+        <div>
+          <label className="block text-xl mb-2">데이터 종류</label>
+          <select value={dataType} onChange={e=>setDataType(e.target.value)} className="w-full p-4 border-4 border-amber-100 rounded-2xl text-xl">
+            <option value="categorical">범주형 데이터</option>
+            <option value="numeric">수치형 데이터</option>
+          </select>
+        </div>
+        <div className="flex items-end">
+          <label className="flex items-center gap-3 text-lg">
+            <input type="checkbox" checked={wordSource} onChange={e=>setWordSource(e.target.checked)} />
+            자유응답/단어 수집용 질문
+          </label>
+        </div>
+        <div className="flex items-end">
+          <button onClick={()=>{ addQuestion({ text, why, dataType, wordSource, answerFormat: dataType==='numeric' ? 'number' : 'binary' }); setText(''); setWhy(''); setWordSource(false); }} className="btn btn-amber text-xl">질문 등록</button>
+        </div>
+      </div>
+
+      <div>
+        <h3 className="text-2xl mb-4">현재 질문 목록</h3>
+        <div className="grid gap-3">
+          {questions.length === 0 ? <p className="text-gray-400">등록된 질문이 없습니다.</p> : questions.map(q => {
+            const stats = getQuestionStats(students, q);
+            return (
+              <div key={q.id} className="bg-amber-50 rounded-2xl border border-amber-200 p-4">
+                <div className="text-xl">❓ {q.text}</div>
+                <div className="text-sm text-amber-700 mt-1">데이터 종류: {isNumericType(q.dataType) ? '수치형' : '범주형'} {q.wordSource ? ' / 자유응답' : ''}</div>
+                {q.why && <div className="text-sm text-slate-600 mt-1">이유: {q.why}</div>}
+                <div className="text-sm text-slate-500 mt-2">
+                  {isNumericType(q.dataType)
+                    ? `입력 수 ${stats.count}개 / 평균 ${stats.avg?.toFixed ? stats.avg.toFixed(1) : 0} / 결측 ${stats.missing}개`
+                    : `예 ${stats.yes}명 / 아니오 ${stats.no}명 / 모름 ${stats.unknown}명 / 오염 ${stats.polluted}명`}
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function DataTypesScreen({ questions }) {
+  return (
+    <div className="space-y-6">
+      <h2 className="text-3xl">🧩 데이터 종류 배우기</h2>
+      <div className="grid md:grid-cols-2 gap-4">
+        <div className="bg-blue-50 border-2 border-blue-100 rounded-2xl p-6">
+          <h3 className="text-2xl mb-3 text-blue-600">수치형 데이터</h3>
+          <p className="text-lg text-slate-700 mb-3">숫자로 나타낼 수 있는 데이터입니다.</p>
+          <ul className="list-disc pl-6 text-lg text-slate-700 space-y-1">
+            <li>키</li>
+            <li>발 크기</li>
+            <li>좋아하는 숫자</li>
+            <li>하루 독서 시간</li>
+          </ul>
+        </div>
+        <div className="bg-amber-50 border-2 border-amber-100 rounded-2xl p-6">
+          <h3 className="text-2xl mb-3 text-amber-600">범주형 데이터</h3>
+          <p className="text-lg text-slate-700 mb-3">몇 개의 항목으로 나눌 수 있는 데이터입니다.</p>
+          <ul className="list-disc pl-6 text-lg text-slate-700 space-y-1">
+            <li>안경을 쓰는지</li>
+            <li>좋아하는 운동</li>
+            <li>좋아하는 과목</li>
+            <li>반려동물 유무</li>
+          </ul>
+        </div>
+      </div>
+
+      <div className="bg-white border-2 border-slate-100 rounded-2xl p-6">
+        <h3 className="text-2xl mb-3">우리 질문 분류해 보기</h3>
+        {questions.length === 0 ? <p className="text-gray-400">질문 연구소에서 질문을 먼저 등록해 주세요.</p> : (
+          <div className="grid gap-3">
+            {questions.map(q => (
+              <div key={q.id} className="flex justify-between items-center bg-slate-50 rounded-2xl p-4 border border-slate-200">
+                <div className="text-lg">{q.text}</div>
+                <div className={`px-3 py-1 rounded-full text-sm ${isNumericType(q.dataType) ? 'bg-blue-100 text-blue-700' : 'bg-amber-100 text-amber-700'}`}>
+                  {isNumericType(q.dataType) ? '수치형' : '범주형'}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+function CollectionScreen({ students, questions, updateCellData }) {
+  if (!students.length || !questions.length) {
+    return <div className="text-center py-10 text-gray-400">학생 명단과 질문을 먼저 준비해 주세요.</div>;
+  }
+
+  return (
+    <div className="space-y-6">
+      <h2 className="text-3xl">📝 지도학습 데이터 입력</h2>
+      <div className="bg-green-50 border-2 border-green-100 rounded-2xl p-5 text-lg text-slate-700">
+        이 표는 지도학습에 사용할 데이터를 입력하는 곳입니다. 사람이 정답이 포함된 정보를 넣어 줄수록 지니는 더 잘 배울 수 있습니다.
+      </div>
+      <div className="scroll-x">
+        <table className="data-table text-sm">
+          <thead>
+            <tr>
+              <th className="bg-slate-50">이름</th>
+              {questions.map(q => (
+                <th key={q.id} className="bg-slate-50 min-w-[180px]">
+                  <div>{q.text}</div>
+                  <div className="text-xs text-slate-500 mt-1">{isNumericType(q.dataType) ? '수치형' : '범주형'}</div>
+                </th>
+              ))}
+            </tr>
+          </thead>
+          <tbody>
+            {students.map(student => (
+              <tr key={student.id}>
+                <td className="font-bold bg-slate-50">{student.name}</td>
+                {questions.map(q => (
+                  <td key={q.id}>
+                    {isNumericType(q.dataType) ? (
+                      <input
+                        type="number"
+                        value={student.features?.[q.id] ?? ''}
+                        onChange={e=>updateCellData(student.id, q.id, e.target.value)}
+                        className="w-24 p-2 border rounded-xl text-center"
+                        placeholder="숫자"
+                      />
+                    ) : q.wordSource ? (
+                      <input
+                        type="text"
+                        value={student.features?.[q.id] ?? ''}
+                        onChange={e=>updateCellData(student.id, q.id, e.target.value)}
+                        className="w-32 p-2 border rounded-xl text-center"
+                        placeholder="단어"
+                      />
+                    ) : (
+                      <select value={student.features?.[q.id] ?? 'unknown'} onChange={e=>updateCellData(student.id, q.id, e.target.value)} className="p-2 border rounded-xl">
+                        <option value="unknown">모름</option>
+                        <option value="yes">응</option>
+                        <option value="no">아니</option>
+                        <option value="polluted">오염</option>
+                      </select>
+                    )}
+                  </td>
+                ))}
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+function VisualizeScreen({ students, questions }) {
+  const [selectedId, setSelectedId] = useState(questions[0]?.id || '');
+
+  useEffect(() => {
+    if (!selectedId && questions[0]?.id) setSelectedId(questions[0].id);
+  }, [questions, selectedId]);
+
+  const question = questions.find(q => q.id === selectedId);
+  if (!students.length || !questions.length) return <div className="text-center py-10 text-gray-400">먼저 질문과 데이터를 준비해 주세요.</div>;
+  if (!question) return <div className="text-center py-10 text-gray-400">질문을 선택해 주세요.</div>;
+
+  return (
+    <div className="space-y-6">
+      <h2 className="text-3xl">📈 데이터 시각화</h2>
+      <div className="bg-amber-50 border-2 border-amber-100 rounded-2xl p-5 text-lg text-slate-700">시각화는 데이터를 한눈에 보기 쉽게 만들어 줍니다. 그래프나 워드클라우드를 보면 어떤 질문이 좋은지 더 잘 판단할 수 있어요.</div>
+
+      <select value={selectedId} onChange={e=>setSelectedId(e.target.value)} className="w-full max-w-xl p-4 border-4 border-amber-100 rounded-2xl text-xl">
+        {questions.map(q => <option key={q.id} value={q.id}>{q.text}</option>)}
+      </select>
+
+      <VisualizationPanel students={students} question={question} />
+    </div>
+  );
+}
+
+function VisualizationPanel({ students, question }) {
+  if (!isQuestionObject(question)) return <div className="text-gray-400">질문 정보가 없습니다.</div>;
+
+  if (question.wordSource) {
+    const words = students.map(s => String(s?.features?.[question.id] || '').trim()).filter(Boolean);
+    const counts = {};
+    words.forEach(word => {
+      word.split(/[\s,]+/).filter(Boolean).forEach(w => { counts[w] = (counts[w] || 0) + 1; });
+    });
+    const entries = Object.entries(counts).sort((a,b)=>b[1]-a[1]);
+    return (
+      <div className="space-y-4">
+        <h3 className="text-2xl">워드클라우드 형태 보기</h3>
+        <div className="word-cloud bg-white border-2 border-slate-100 rounded-2xl p-6 min-h-[180px]">
+          {entries.length === 0 ? <p className="text-gray-400">아직 입력된 단어가 없습니다.</p> : entries.map(([word, count]) => (
+            <span key={word} style={{ fontSize: `${14 + count * 8}px` }} className="text-blue-700">{word}</span>
+          ))}
+        </div>
+        <div className="bg-slate-50 border border-slate-200 rounded-2xl p-4 text-slate-700">자주 나오는 단어일수록 더 크게 보입니다.</div>
+      </div>
+    );
+  }
+
+  if (isNumericType(question.dataType)) {
+    const values = students.map(s => safeNumber(s?.features?.[question.id])).filter(v => v !== null);
+    const stats = getQuestionStats(students, question);
+    const min = stats.min;
+    const max = stats.max;
+    const bins = 5;
+    const range = max - min || 1;
+    const bucketSize = range / bins;
+    const bucketCounts = Array.from({ length: bins }, (_, i) => ({
+      label: `${(min + bucketSize * i).toFixed(0)}~${(min + bucketSize * (i + 1)).toFixed(0)}`,
+      count: 0
+    }));
+    values.forEach(v => {
+      const idx = Math.min(bins - 1, Math.floor((v - min) / bucketSize));
+      bucketCounts[idx].count += 1;
+    });
+    const maxCount = Math.max(1, ...bucketCounts.map(b => b.count));
+    return (
+      <div className="space-y-4">
+        <div className="grid md:grid-cols-4 gap-3">
+          <InfoBox color="blue" label="최솟값" value={stats.min} />
+          <InfoBox color="green" label="최댓값" value={stats.max} />
+          <InfoBox color="amber" label="평균" value={stats.avg?.toFixed ? stats.avg.toFixed(1) : 0} />
+          <InfoBox color="blue" label="중앙값" value={stats.median} />
+        </div>
+        <div className="bg-white border-2 border-slate-100 rounded-2xl p-6">
+          <h3 className="text-2xl mb-4">막대그래프</h3>
+          {bucketCounts.map((b, i) => (
+            <div key={i} className="bar-wrap">
+              <div className="w-32 text-sm text-slate-600">{b.label}</div>
+              <div className="bar bg-blue-500" style={{ width: `${(b.count / maxCount) * 70}%` }}></div>
+              <div>{b.count}명</div>
+            </div>
+          ))}
+        </div>
+      </div>
+    );
+  }
+
+  const counts = getQuestionStats(students, question);
+  const items = [
+    ['응', counts.yes, 'bg-blue-500'],
+    ['아니', counts.no, 'bg-amber-500'],
+    ['모름', counts.unknown, 'bg-slate-400'],
+    ['오염', counts.polluted, 'bg-red-500']
+  ];
+  const maxCount = Math.max(1, ...items.map(i => i[1]));
+  return (
+    <div className="space-y-4">
+      <h3 className="text-2xl">범주형 데이터 그래프</h3>
+      <div className="bg-white border-2 border-slate-100 rounded-2xl p-6">
+        {items.map(([label, count, color]) => (
+          <div key={label} className="bar-wrap">
+            <div className="w-20">{label}</div>
+            <div className={`bar ${color}`} style={{ width: `${(count / maxCount) * 70}%` }}></div>
+            <div>{count}명</div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function TreeScreen({ students, questions }) {
+  if (!students.length || !questions.length) return <div className="text-center py-10 text-gray-400">질문과 데이터가 등록되면 트리를 만들 수 있어요.</div>;
+  const first = getBestQuestion(students, questions, []);
+  if (!first) return <div className="text-center py-10 text-gray-400">트리를 만들 수 있는 질문이 부족해요.</div>;
+
+  let yesGroup = [], noGroup = [], unknownGroup = [];
+  if (isNumericType(first.dataType)) {
+    const threshold = getNumericThreshold(students, first);
+    yesGroup = students.filter(s => safeNumber(s?.features?.[first.id]) !== null && safeNumber(s?.features?.[first.id]) >= threshold);
+    noGroup = students.filter(s => safeNumber(s?.features?.[first.id]) !== null && safeNumber(s?.features?.[first.id]) < threshold);
+    unknownGroup = students.filter(s => safeNumber(s?.features?.[first.id]) === null);
+    return (
+      <TreeLayout
+        title="수치형 질문 기반 의사결정트리"
+        question={`${first.text} (기준값 ${threshold})`}
+        leftLabel="이상"
+        centerLabel="미만"
+        rightLabel="값 없음"
+        leftGroup={yesGroup}
+        centerGroup={noGroup}
+        rightGroup={unknownGroup}
+      />
+    );
+  }
+
+  yesGroup = students.filter(s => s?.features?.[first.id] === 'yes');
+  noGroup = students.filter(s => s?.features?.[first.id] === 'no');
+  unknownGroup = students.filter(s => ['unknown', 'polluted', undefined, ''].includes(s?.features?.[first.id]));
+  return (
+    <TreeLayout
+      title="범주형 질문 기반 의사결정트리"
+      question={first.text}
+      leftLabel="예"
+      centerLabel="아니오"
+      rightLabel="모름 / 오염"
+      leftGroup={yesGroup}
+      centerGroup={noGroup}
+      rightGroup={unknownGroup}
+    />
+  );
+}
+
+function TreeLayout({ title, question, leftLabel, centerLabel, rightLabel, leftGroup, centerGroup, rightGroup }) {
+  return (
+    <div className="space-y-8">
+      <div>
+        <h2 className="text-3xl mb-3">🌳 {title}</h2>
+        <p className="text-xl text-slate-600">지니는 후보를 가장 잘 나눌 수 있는 질문을 고르고, 그 질문을 기준으로 가지를 나누며 정답에 가까워집니다.</p>
+      </div>
+      <div className="text-center">
+        <div className="flex flex-col items-center">
+          <div className="node bg-blue-50 text-xl">"{question}"</div>
+          <div className="tree-line h-8"></div>
+          <div className="grid md:grid-cols-3 gap-8 mt-6 w-full max-w-4xl">
+            <TreeBranch label={leftLabel} group={leftGroup} color="blue" />
+            <TreeBranch label={centerLabel} group={centerGroup} color="amber" />
+            <TreeBranch label={rightLabel} group={rightGroup} color="slate" />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function TreeBranch({ label, group, color }) {
+  const textColor = { blue: 'text-blue-500', amber: 'text-amber-500', slate: 'text-slate-500' }[color] || 'text-blue-500';
+  return (
+    <div>
+      <div className={`text-sm ${textColor} mb-2`}>{label}</div>
+      <div className="tree-line h-6"></div>
+      <div className="node leaf min-w-[160px]">{(group || []).length}명</div>
+      <div className="mt-3 text-slate-500 text-sm">{(group || []).map(s => s.name).join(', ') || '없음'}</div>
+    </div>
+  );
+}
+
+function CleaningScreen({ students, questions, cleanPollutedData }) {
+  const report = useMemo(() => {
+    return questions.map(q => {
+      const stats = getQuestionStats(students, q);
+      if (isNumericType(q.dataType)) {
+        const missingRate = students.length ? (stats.missing / students.length) : 0;
+        return {
+          id: q.id,
+          text: q.text,
+          dataType: '수치형',
+          issue: missingRate > 0.4 ? '빈칸이 많음' : '대체로 양호',
+          detail: `입력 ${stats.count}개 / 빈칸 ${stats.missing}개`,
+          risk: missingRate > 0.4 ? '높음' : '낮음'
+        };
+      }
+      const unknownRate = students.length ? stats.unknown / students.length : 0;
+      const pollutedRate = students.length ? stats.polluted / students.length : 0;
+      let issue = '양호';
+      let risk = '낮음';
+      if (pollutedRate > 0.15) { issue = '오염 데이터 많음'; risk = '높음'; }
+      else if (unknownRate > 0.4) { issue = '모름 데이터 많음'; risk = '중간'; }
+      return {
+        id: q.id,
+        text: q.text,
+        dataType: '범주형',
+        issue,
+        detail: `응 ${stats.yes} / 아니 ${stats.no} / 모름 ${stats.unknown} / 오염 ${stats.polluted}`,
+        risk
+      };
+    });
+  }, [students, questions]);
+
+  return (
+    <div className="space-y-6">
+      <h2 className="text-3xl">🧹 데이터 정제와 디지털 윤리</h2>
+      <div className="bg-red-50 border-2 border-red-100 rounded-2xl p-5 text-lg text-slate-700 space-y-2">
+        <p>AI는 들어온 데이터를 바탕으로 학습합니다.</p>
+        <p>그래서 틀린 정보, 장난 정보, 확인되지 않은 정보가 섞이면 정확도가 떨어질 수 있어요.</p>
+        <p>이 때문에 데이터를 정리하고 확인하는 과정, 즉 <strong>데이터 정제</strong>가 중요합니다.</p>
+        <p>또한 인터넷이나 디지털 공간의 정보를 모두 믿으면 안 된다는 <strong>디지털 윤리</strong>와도 연결됩니다.</p>
+      </div>
+
+      <button onClick={cleanPollutedData} className="btn btn-red">오염 데이터 정리하기</button>
+
+      <div className="grid gap-3">
+        {report.length === 0 ? <p className="text-gray-400">질문이 없습니다.</p> : report.map(item => (
+          <div key={item.id} className="bg-white border-2 border-slate-100 rounded-2xl p-4 flex flex-wrap justify-between gap-4">
+            <div>
+              <div className="text-xl">{item.text}</div>
+              <div className="text-sm text-slate-500 mt-1">{item.dataType} / {item.detail}</div>
+            </div>
+            <div className="text-right">
+              <div className={`text-sm px-3 py-1 rounded-full inline-block ${item.risk==='높음' ? 'bg-red-100 text-red-700' : item.risk==='중간' ? 'bg-amber-100 text-amber-700' : 'bg-green-100 text-green-700'}`}>{item.issue}</div>
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+function CompareScreen() {
+  return (
+    <div className="space-y-6">
+      <h2 className="text-3xl">🧠 AI, 기계학습, 그리고 우리 프로젝트</h2>
+      <div className="grid md:grid-cols-2 gap-4">
+        <div className="bg-blue-50 border-2 border-blue-100 rounded-2xl p-5">
+          <h3 className="text-2xl mb-3 text-blue-600">일반 아키네이터</h3>
+          <ul className="space-y-2 text-lg text-slate-700 list-disc pl-6">
+            <li>엄청난 양의 데이터가 이미 쌓여 있음</li>
+            <li>질문 수도 많고, 축적된 정보가 풍부함</li>
+            <li>사용자들이 오랫동안 입력한 정보로 더 정확해짐</li>
+          </ul>
+        </div>
+        <div className="bg-amber-50 border-2 border-amber-100 rounded-2xl p-5">
+          <h3 className="text-2xl mb-3 text-amber-600">교육용 아키네이터</h3>
+          <ul className="space-y-2 text-lg text-slate-700 list-disc pl-6">
+            <li>처음에는 질문과 데이터가 거의 없음</li>
+            <li>학생들이 직접 질문과 데이터를 만들어 감</li>
+            <li>시간이 지날수록 정확도가 높아지는 과정을 체험함</li>
+          </ul>
+        </div>
+      </div>
+      <div className="bg-white border-2 border-slate-100 rounded-2xl p-6 text-lg text-slate-700 space-y-3">
+        <p><strong>AI</strong>는 사람처럼 판단하고 문제를 해결하려는 큰 개념입니다.</p>
+        <p><strong>기계학습</strong>은 그중 데이터를 통해 배우는 방법입니다.</p>
+        <p><strong>이번 프로젝트</strong>는 기계학습 중에서도 정답이 포함된 데이터를 사용하는 <strong>지도학습</strong>을 체험하는 활동입니다.</p>
+      </div>
+    </div>
+  );
+}
+
+function FutureScreen() {
+  return (
+    <div className="space-y-6">
+      <h2 className="text-3xl">✨ 딥러닝으로 확장</h2>
+      <div className="bg-purple-50 border-2 border-purple-100 rounded-2xl p-6 text-lg text-slate-700 space-y-3">
+        <p>지금의 지니는 사람이 만든 질문과 사람이 입력한 정답 데이터를 바탕으로 배우는 <strong>지도학습 활동</strong>입니다.</p>
+        <p>하지만 더 발전한 기계학습은 사람이 질문을 다 준비해 주지 않아도, 스스로 많은 데이터 속에서 패턴을 찾을 수 있습니다.</p>
+        <p>이런 더 복잡한 기계학습 방법 가운데 하나가 <strong>딥러닝</strong>입니다.</p>
+      </div>
+      <div className="grid md:grid-cols-2 gap-4">
+        <div className="bg-white border-2 border-slate-100 rounded-2xl p-5">
+          <h3 className="text-2xl mb-3">지금 지니 (지도학습 중심)</h3>
+          <ul className="list-disc pl-6 text-lg text-slate-700 space-y-1">
+            <li>질문을 사람이 만듦</li>
+            <li>정답 데이터를 사람이 넣어 줌</li>
+            <li>의사결정트리처럼 질문을 따라감</li>
+          </ul>
+        </div>
+        <div className="bg-white border-2 border-slate-100 rounded-2xl p-5">
+          <h3 className="text-2xl mb-3">더 발전한 기계학습</h3>
+          <ul className="list-disc pl-6 text-lg text-slate-700 space-y-1">
+            <li>더 많은 데이터에서 스스로 패턴을 찾음</li>
+            <li>사람이 미리 생각하지 못한 기준도 발견할 수 있음</li>
+            <li>딥러닝처럼 더 복잡한 구조를 사용할 수 있음</li>
+          </ul>
+        </div>
+      </div>
+      <div className="bg-amber-50 border-2 border-amber-100 rounded-2xl p-6 text-lg text-slate-700">
+        생각 질문: 지니가 사람보다 더 빠르게 맞추려면 무엇이 더 필요할까요? 데이터? 질문? 더 발전한 학습 방법?
+      </div>
+    </div>
+  );
+}
+
+function WorksheetScreen() {
+  return (
+    <div className="space-y-6 text-slate-700">
+      <h2 className="text-3xl">📄 프로젝트 활동 안내</h2>
+      <div className="bg-pink-50 border-2 border-pink-100 rounded-2xl p-6 space-y-4 text-lg">
+        <p><strong>1차시</strong> : 인공지능과 기계학습의 개념을 이해하고, 지니 게임을 해 보며 왜 잘 못 맞히는지 생각한다.</p>
+        <p><strong>2차시</strong> : 기계학습과 지도학습의 뜻을 알고, 지니에게 정답이 포함된 데이터를 직접 알려 준다.</p>
+        <p><strong>3차시</strong> : 수치형 데이터와 범주형 데이터를 구분하고, 질문을 분류한다.</p>
+        <p><strong>4차시</strong> : 우리 반 데이터를 표로 수집한다.</p>
+        <p><strong>5차시</strong> : 그래프와 워드클라우드로 데이터를 시각화한다.</p>
+        <p><strong>6차시</strong> : 어떤 질문이 후보를 잘 나누는지 생각하며 의사결정트리를 만든다.</p>
+        <p><strong>7차시</strong> : 일부러 오염된 데이터를 넣어 보고 왜 정확도가 낮아지는지 확인한다.</p>
+        <p><strong>8차시</strong> : 데이터를 정제하고, 디지털 윤리와 더 발전한 AI에 대해 토의한다.</p>
+      </div>
+      <div className="bg-white border-2 border-slate-100 rounded-2xl p-6 text-lg space-y-2">
+        <p>탐구 질문</p>
+        <ul className="list-disc pl-6 space-y-2">
+          <li>기계학습은 왜 데이터를 많이 배워야 할까요?</li>
+          <li>수치형 데이터와 범주형 데이터는 무엇이 다를까요?</li>
+          <li>그래프나 워드클라우드는 왜 필요할까요?</li>
+          <li>좋은 질문은 어떤 질문일까요?</li>
+          <li>틀린 정보가 섞이면 AI는 왜 헷갈릴까요?</li>
+          <li>더 똑똑한 AI가 되려면 어떤 점이 더 필요할까요?</li>
+        </ul>
+      </div>
+    </div>
+  );
+}
+
+function TeacherTools({ setStudents, questions, setQuestions, setGameLog }) {
+  const [names, setNames] = useState('');
+
+  const handleSetup = () => {
+    const list = names.split(/[\n,]+/).map(n => n.trim()).filter(Boolean).map((n, i) => ({ id: 's' + i + '_' + Date.now(), name: n, features: {} }));
+    setStudents(sanitizeStudents(list.map(s => ({ ...s, features: questions.reduce((acc, q) => ({ ...acc, [q.id]: isNumericType(q.dataType) ? '' : 'unknown' }), {}) })), questions));
+    alert('명단이 등록되었습니다!');
+  };
+
+  const loadDemo = () => {
+    const demoQuestions = sanitizeQuestions([
+      { id: uid('q'), text: '안경을 쓰나요?', why: '친구들을 비교적 잘 나눌 수 있어요.', dataType: 'categorical', answerFormat: 'binary', wordSource: false },
+      { id: uid('q'), text: '축구를 좋아하나요?', why: '취향 차이로 후보를 줄일 수 있어요.', dataType: 'categorical', answerFormat: 'binary', wordSource: false },
+      { id: uid('q'), text: '키는 몇 cm인가요?', why: '숫자로 구분할 수 있어요.', dataType: 'numeric', answerFormat: 'number', wordSource: false },
+      { id: uid('q'), text: '좋아하는 음식은?', why: '자주 나오는 단어를 볼 수 있어요.', dataType: 'categorical', answerFormat: 'text', wordSource: true }
+    ]);
+    const demoStudents = sanitizeStudents([
+      { id: uid('s'), name: '민서', features: { [demoQuestions[0].id]: 'yes', [demoQuestions[1].id]: 'no', [demoQuestions[2].id]: '148', [demoQuestions[3].id]: '피자' } },
+      { id: uid('s'), name: '지호', features: { [demoQuestions[0].id]: 'no', [demoQuestions[1].id]: 'yes', [demoQuestions[2].id]: '152', [demoQuestions[3].id]: '라면' } },
+      { id: uid('s'), name: '서윤', features: { [demoQuestions[0].id]: 'yes', [demoQuestions[1].id]: 'yes', [demoQuestions[2].id]: '145', [demoQuestions[3].id]: '피자' } },
+      { id: uid('s'), name: '도윤', features: { [demoQuestions[0].id]: 'polluted', [demoQuestions[1].id]: 'no', [demoQuestions[2].id]: '', [demoQuestions[3].id]: '치킨' } }
+    ], demoQuestions);
+    setQuestions(demoQuestions);
+    setStudents(demoStudents);
+    setGameLog([]);
+    alert('샘플 데이터를 불러왔습니다.');
+  };
+
+  return (
+    <div className="mt-10 p-6 border-t-4 border-gray-200 bg-white rounded-3xl shadow-sm">
+      <h3 className="text-2xl mb-4 font-bold">👨‍🏫 선생님용 도구</h3>
+      <div className="space-y-3">
+        <p className="text-slate-600">학생 이름을 한 줄에 하나씩 또는 쉼표로 구분해 입력할 수 있습니다.</p>
+        <textarea value={names} onChange={e=>setNames(e.target.value)} className="w-full p-4 border rounded-2xl mb-2 min-h-[120px]" placeholder="예: 민서&#10;지호&#10;서윤&#10;도윤"></textarea>
+        <div className="flex gap-2 flex-wrap">
+          <button onClick={handleSetup} className="bg-gray-800 text-white px-4 py-3 rounded-2xl">초기 명단 등록</button>
+          <button onClick={loadDemo} className="bg-indigo-600 text-white px-4 py-3 rounded-2xl">샘플 데이터 불러오기</button>
+          <button onClick={()=>{ localStorage.clear(); location.reload(); }} className="text-red-500 text-sm underline">전체 데이터 초기화</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function runSelfChecks() {
+  console.assert(isNumericType('numeric') === true, 'numeric 타입 판별 실패');
+  console.assert(isNumericType('categorical') === false, 'categorical 타입 판별 실패');
+  console.assert(safeNumber('12') === 12, '숫자 변환 실패');
+  console.assert(safeNumber('abc') === null, '비숫자 변환 실패');
+  console.assert(Array.isArray(sanitizeQuestions(null)) && sanitizeQuestions(null).length === 0, '질문 정리 실패');
+  const qs = sanitizeQuestions([{ id: 'q1', text: '안경을 쓰나요?', dataType: 'categorical' }]);
+  const st = sanitizeStudents([{ id: 's1', name: '민서', features: {} }], qs);
+  console.assert(st[0].features.q1 === 'unknown', '학생 특징 기본값 실패');
+  console.assert(getBestQuestion(st, qs, [])?.id === 'q1', '최적 질문 선택 실패');
+}
+runSelfChecks();
+
+const root = ReactDOM.createRoot(document.getElementById('root'));
+root.render(<App />);
+</script>
+</body>
+</html>
